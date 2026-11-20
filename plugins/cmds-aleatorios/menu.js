@@ -119,7 +119,7 @@ export default {
                         title: "Escolha uma opção",
                         rows: [
                             { header: "𝗠𝗘𝗡𝗨 𝗔𝗗𝗠", title: "🛡️ Admin", description: "Comandos apenas para administradores", id: `${prefix}menuadm` },
-                            { header: "𝗠𝗘𝗡𝗨 𝗖𝗢𝗠𝗔𝗡𝗗𝗢𝗦", title: "🗒 Comandos", description: "Comandos aleatorios", id: `${prefix}menucmd` },
+                            { header: "𝗠𝗘𝗡𝗨 𝗖𝗢𝗠𝗔𝗡𝗗𝗢𝗦", title: "🗒 Comandos", description: "Comandos aleatorios", id: `${prefix}menucmds` },
                             { header: "𝗠𝗘𝗡𝗨 𝗗𝗢𝗡𝗢", title: "👑 Dono", description: "Comandos do dono da bot", id: `${prefix}menudono` },
                             { header: "𝗠𝗘𝗡𝗨 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗦", title: "⬇️ Downloads", description: "Comandos de downloads", id: `${prefix}menudownloads` },
                             { header: "𝗠𝗘𝗡𝗨 𝗘𝗙𝗘𝗜𝗧𝗢𝗦", title: "🎨 Efeitos", description: "Feitos de img e audio", id: `${prefix}menuefeitos` },
