@@ -27,12 +27,15 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PREFIXOS_GRUPO_FILE = path.join(__dirname, 'arquivos', 'json', 'prefixos_grupo.json');
+const RESENHA_ATIVA_FILE = path.join(__dirname, 'arquivos', 'json', 'resenha_ativa.json');
 
 class NucleoDeCmds {
   constructor() {
     this.commands = new Map();
     this.categories = ['admin', 'dono', 'cmds-aleatorios', 'resenha', 'downloads', 'efeitos', 'midias', 'inteligencia-ia', 'rpg', 'premium', 'menu'];
     this.ResenhaAtiva = new Map();
+    this.CarregarResenhaAtiva();
     this.UsuariosPremium = new Set();
     this.CarregarPremium();
     this.CarregarPrefixosGrupo();
@@ -84,12 +87,13 @@ class NucleoDeCmds {
     } catch(e) {}
     if (userId.endsWith('@lid')) {
       const numero = userId.replace('@lid', '');
-      if (numero && numero.length >= 10) {
+      if (numero && /^[1-9]\d{6,14}$/.test(numero)) {
         return `${numero}@s.whatsapp.net`;
       }
     }
-    if (!userId.includes('@') && userId.length >= 10) {
-      return `${userId}@s.whatsapp.net`;
+    if (!userId.includes('@')) {
+      const digits = String(userId).replace(/\D/g, '');
+      if (/^[1-9]\d{6,14}$/.test(digits)) return `${digits}@s.whatsapp.net`;
     }
     return null;
   }
@@ -148,13 +152,21 @@ class NucleoDeCmds {
 
   CarregarPrefixosGrupo() {
     try {
-      if (fs.existsSync('./arquivos/json/prefixos_grupo.json')) {
-        const data = JSON.parse(fs.readFileSync('./arquivos/json/prefixos_grupo.json'));
-        this.prefixosGrupo = data;
-        CyanLog(`📋 Carregados ${Object.keys(this.prefixosGrupo).length} prefixos de grupos`);
+      if (fs.existsSync(PREFIXOS_GRUPO_FILE)) {
+        const data = JSON.parse(fs.readFileSync(PREFIXOS_GRUPO_FILE, 'utf8'));
+        // O formato esperado é um objeto { "groupJid": "prefix" }.
+        // Arquivos legados [] não preservam propriedades não numéricas ao serializar.
+        this.prefixosGrupo = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+        if (Array.isArray(data)) {
+          fs.writeFileSync(PREFIXOS_GRUPO_FILE, '{}\n');
+          CyanLog('⚠️ prefixos_grupo.json estava em formato de array; convertido para objeto vazio. Defina novamente os prefixos personalizados.');
+        }
+        CyanLog(`📋 Carregados ${Object.keys(this.prefixosGrupo).length} prefixos de grupos de ${PREFIXOS_GRUPO_FILE}`);
       } else {
         this.prefixosGrupo = {};
-        fs.writeFileSync('./arquivos/json/prefixos_grupo.json', JSON.stringify({}, null, 2));
+        fs.mkdirSync(path.dirname(PREFIXOS_GRUPO_FILE), { recursive: true });
+        fs.writeFileSync(PREFIXOS_GRUPO_FILE, '{}\n');
+        CyanLog(`📋 Arquivo de prefixos criado em ${PREFIXOS_GRUPO_FILE}`);
       }
     } catch (e) {
       RedLog('Erro ao carregar prefixos_grupo.json');
@@ -162,11 +174,20 @@ class NucleoDeCmds {
     }
   }
 
-  SalvarPrefixosGrupo() {
+  SalvarPrefixosGrupo(prefixos = this.prefixosGrupo) {
     try {
-      fs.writeFileSync('./arquivos/json/prefixos_grupo.json', JSON.stringify(this.prefixosGrupo, null, 2));
+      fs.mkdirSync(path.dirname(PREFIXOS_GRUPO_FILE), { recursive: true });
+      const tempFile = `${PREFIXOS_GRUPO_FILE}.tmp`;
+      fs.writeFileSync(tempFile, `${JSON.stringify(prefixos, null, 2)}\n`);
+      fs.renameSync(tempFile, PREFIXOS_GRUPO_FILE);
+      const salvo = JSON.parse(fs.readFileSync(PREFIXOS_GRUPO_FILE, 'utf8'));
+      if (JSON.stringify(salvo) !== JSON.stringify(prefixos)) {
+        throw new Error('A verificação após a gravação não corresponde aos prefixos solicitados.');
+      }
+      return true;
     } catch (e) {
-      RedLog('Erro ao salvar prefixos_grupo.json');
+      RedLog(`Erro ao salvar prefixos_grupo.json: ${e?.stack || e}`);
+      return false;
     }
   }
 
@@ -175,21 +196,46 @@ class NucleoDeCmds {
   }
 
   DefinirPrefixoGrupo(groupId, prefixo) {
-    if (!prefixo || prefixo.length !== 1) {
+    if (!groupId || !prefixo || prefixo.length !== 1) {
       return false;
     }
-    this.prefixosGrupo[groupId] = prefixo;
-    this.SalvarPrefixosGrupo();
-    return true;
+    try {
+      const atuais = fs.existsSync(PREFIXOS_GRUPO_FILE)
+        ? JSON.parse(fs.readFileSync(PREFIXOS_GRUPO_FILE, 'utf8'))
+        : {};
+      if (!atuais || typeof atuais !== 'object' || Array.isArray(atuais)) {
+        throw new Error('O arquivo não contém um objeto válido; gravação cancelada para preservar os dados.');
+      }
+      atuais[groupId] = prefixo;
+      if (!this.SalvarPrefixosGrupo(atuais)) return false;
+      this.prefixosGrupo = atuais;
+      CyanLog(`💾 Prefixo ${JSON.stringify(prefixo)} salvo para ${groupId} em ${PREFIXOS_GRUPO_FILE}`);
+      return true;
+    } catch (e) {
+      RedLog(`Não foi possível persistir o prefixo de ${groupId}: ${e?.stack || e}`);
+      return false;
+    }
   }
 
   RemoverPrefixoGrupo(groupId) {
-    if (this.prefixosGrupo[groupId]) {
-      delete this.prefixosGrupo[groupId];
-      this.SalvarPrefixosGrupo();
+    if (!groupId) return false;
+    try {
+      const atuais = fs.existsSync(PREFIXOS_GRUPO_FILE)
+        ? JSON.parse(fs.readFileSync(PREFIXOS_GRUPO_FILE, 'utf8'))
+        : {};
+      if (!atuais || typeof atuais !== 'object' || Array.isArray(atuais)) {
+        throw new Error('O arquivo não contém um objeto válido; remoção cancelada para preservar os dados.');
+      }
+      if (!Object.prototype.hasOwnProperty.call(atuais, groupId)) return false;
+      delete atuais[groupId];
+      if (!this.SalvarPrefixosGrupo(atuais)) return false;
+      this.prefixosGrupo = atuais;
+      CyanLog(`💾 Prefixo removido para ${groupId} em ${PREFIXOS_GRUPO_FILE}`);
       return true;
+    } catch (e) {
+      RedLog(`Não foi possível remover o prefixo de ${groupId}: ${e?.stack || e}`);
+      return false;
     }
-    return false;
   }
 
   limparCacheModulo(filePath) {
@@ -288,7 +334,7 @@ class NucleoDeCmds {
               RedLog(`❌ Plugin invalido: ${file} - faltando name ou execute`);
             }
           } catch (e) {
-            RedLog(`❌ Erro ao carregar ${file}: ${e.message}`);
+            console.error(`\n❌ Erro completo ao carregar plugin ${file}:\n${e?.stack || e}\n`);
           }
         }
       }
@@ -310,7 +356,68 @@ class NucleoDeCmds {
   }
 
   DefinirResenhaAtiva(grupoId, ativa) {
-    this.ResenhaAtiva.set(grupoId, ativa);
+    if (typeof grupoId !== 'string' || !grupoId.endsWith('@g.us')) return false;
+
+    const estavaAtiva = this.ResenhaAtiva.get(grupoId) === true;
+    if (ativa === true) this.ResenhaAtiva.set(grupoId, true);
+    else this.ResenhaAtiva.delete(grupoId);
+
+    if (this.SalvarResenhaAtiva()) return true;
+
+    if (estavaAtiva) this.ResenhaAtiva.set(grupoId, true);
+    else this.ResenhaAtiva.delete(grupoId);
+    return false;
+  }
+
+  CarregarResenhaAtiva() {
+    try {
+      fs.mkdirSync(path.dirname(RESENHA_ATIVA_FILE), { recursive: true });
+      if (!fs.existsSync(RESENHA_ATIVA_FILE)) {
+        fs.writeFileSync(RESENHA_ATIVA_FILE, '{}\n');
+      }
+
+      const dados = JSON.parse(fs.readFileSync(RESENHA_ATIVA_FILE, 'utf8'));
+      if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
+        throw new Error('O arquivo de modo resenha não contém um objeto JSON válido.');
+      }
+
+      this.ResenhaAtiva.clear();
+      for (const [grupoId, ativa] of Object.entries(dados)) {
+        if (grupoId.endsWith('@g.us') && ativa === true) {
+          this.ResenhaAtiva.set(grupoId, true);
+        }
+      }
+      CyanLog(`📋 Modo resenha restaurado em ${this.ResenhaAtiva.size} grupo(s)`);
+    } catch (e) {
+      this.ResenhaAtiva.clear();
+      RedLog(`Erro ao carregar resenha_ativa.json: ${e?.message || e}`);
+    }
+  }
+
+  SalvarResenhaAtiva() {
+    const temporario = `${RESENHA_ATIVA_FILE}.tmp`;
+    try {
+      const dados = Object.fromEntries(
+        [...this.ResenhaAtiva.entries()].filter(([grupoId, ativa]) =>
+          typeof grupoId === 'string' && grupoId.endsWith('@g.us') && ativa === true
+        )
+      );
+      fs.mkdirSync(path.dirname(RESENHA_ATIVA_FILE), { recursive: true });
+      fs.writeFileSync(temporario, `${JSON.stringify(dados, null, 2)}\n`);
+      fs.renameSync(temporario, RESENHA_ATIVA_FILE);
+
+      const salvo = JSON.parse(fs.readFileSync(RESENHA_ATIVA_FILE, 'utf8'));
+      if (JSON.stringify(salvo) !== JSON.stringify(dados)) {
+        throw new Error('A verificação do arquivo salvo não corresponde aos dados atuais.');
+      }
+      return true;
+    } catch (e) {
+      RedLog(`Erro ao salvar resenha_ativa.json: ${e?.message || e}`);
+      try {
+        if (fs.existsSync(temporario)) fs.unlinkSync(temporario);
+      } catch {}
+      return false;
+    }
   }
 
   ObterComando(cmd) {

@@ -30,20 +30,181 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const config = JSON.parse(fs.readFileSync('./database/config.json'));
+// Torna configs, plugins e arquivos de dados independentes do CWD de quem iniciou Node.
+process.chdir(__dirname);
+
+const CONFIG_PATH = path.join(__dirname, 'database', 'config.json');
+export const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+export let API_URL = config.API_URL || '';
+export let API_KEY = config.API_KEY || '';
 import GerenciadorDeCmds from './comandos.js';
-import startConnection from './conexao.js';
+import startConnection, { cacheGroupMetadata, rememberParticipantPushName } from './conexao.js';
 import { AddWhatsAppuser, convertWhatsAppUser, getname } from './arquivos/js/userManager.js';
 import { getGroupAdmins, getMembros, getPhoneNumberFromId, getMemberName, getFileBuffer, sleep, fetchJson, getRandom, addNumberMais, identArroba, inputToJid } from './arquivos/js/exports.js';
 import { CyanLog, RedLog, GreenLog } from './arquivos/js/logger.js';
 import { sendImageAsSticker2, sendVideoAsSticker2 } from './arquivos/js/exif2.js';
+import { showStartupMenu } from './arquivos/js/startup-menu.js';
+import { runEventos } from './arquivos/js/eventos.js';
 
 const gerenciadorComandos = new GerenciadorDeCmds();
 await gerenciadorComandos.carregarPlugins();
 
-const donoJid = identArroba(config.NumeroDoDono);
+let donoJid = identArroba(config.NumeroDoDono);
+const SUBOWNERS_FILE = path.join(__dirname, 'database', 'subdonos.json');
+if (!fs.existsSync(SUBOWNERS_FILE)) fs.writeFileSync(SUBOWNERS_FILE, '[]\n');
+
+function digitsFromWhatsAppId(value) {
+  if (!value) return '';
+  let candidate = String(value);
+  try {
+    const converted = convertWhatsAppUser(candidate, 'jid');
+    if (typeof converted === 'string' && converted.includes('@s.whatsapp.net')) candidate = converted;
+  } catch {}
+  const digits = candidate.split('@')[0].split(':')[0].replace(/\D/g, '');
+  return /^[1-9]\d{6,14}$/.test(digits) ? digits : '';
+}
+
+function isOriginalDono(sender) {
+  const senderDigits = digitsFromWhatsAppId(sender);
+  const ownerDigits = digitsFromWhatsAppId(config.NumeroDoDono);
+  return !!senderDigits && !!ownerDigits && senderDigits === ownerDigits;
+}
+
+function getSubowners() {
+  try {
+    const data = JSON.parse(fs.readFileSync(SUBOWNERS_FILE, 'utf8'));
+    return Array.isArray(data) ? data.map(digitsFromWhatsAppId).filter(Boolean) : [];
+  } catch (error) {
+    RedLog(`Não foi possível ler subdonos.json: ${error.stack || error}`);
+    return [];
+  }
+}
 
 let columbina = null;
+
+// Evita consultas repetidas de metadados em cada mensagem do mesmo grupo.
+const GROUP_METADATA_TTL_MS = 5 * 60 * 1000;
+const GROUP_METADATA_TIMEOUT_MS = 12000;
+const groupMetadataCache = new Map();
+const groupMetadataInFlight = new Map();
+let metadataCooldownUntil = 0;
+let metadataBackoffMs = 5000;
+
+function isRateOverLimit(error) {
+  const text = `${error?.message || ''} ${error?.data || ''} ${error?.output?.statusCode || ''}`.toLowerCase();
+  return text.includes('rate-overlimit') || text.includes('429') || text.includes('rate limit');
+}
+
+async function getCachedGroupMetadata(conn, groupJid) {
+  const now = Date.now();
+  const cached = groupMetadataCache.get(groupJid);
+  if (cached && cached.conn === conn && cached.expiresAt > now) return cached.value;
+  if (cached) groupMetadataCache.delete(groupJid);
+  if (now < metadataCooldownUntil) return null;
+  const pending = groupMetadataInFlight.get(groupJid);
+  if (pending?.conn === conn) return pending.promise;
+
+  let timeoutId;
+  let request;
+  request = (async () => {
+    try {
+      const value = await Promise.race([
+        conn.groupMetadata(groupJid),
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error('groupMetadata timeout')), GROUP_METADATA_TIMEOUT_MS);
+          timeoutId.unref?.();
+        })
+      ]);
+      metadataBackoffMs = 5000;
+      groupMetadataCache.set(groupJid, { conn, value, expiresAt: Date.now() + GROUP_METADATA_TTL_MS });
+      cacheGroupMetadata(conn, groupJid, value);
+      return value;
+    } catch (error) {
+      const waitMs = metadataBackoffMs;
+      metadataCooldownUntil = Date.now() + waitMs;
+      metadataBackoffMs = Math.min(metadataBackoffMs * 2, 5 * 60 * 1000);
+      const reason = isRateOverLimit(error) ? 'rate-overlimit' : (error?.message || 'falha de consulta');
+      console.warn(`Metadados de grupo indisponíveis (${reason}); consultas em pausa por ${Math.ceil(waitMs / 1000)}s.`);
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+      if (groupMetadataInFlight.get(groupJid)?.promise === request) groupMetadataInFlight.delete(groupJid);
+    }
+  })();
+  groupMetadataInFlight.set(groupJid, { conn, promise: request });
+  return request;
+}
+
+const userRegistrationQueue = new Map();
+const userRegistrationInFlight = new Set();
+const userRegistrationCooldown = new Map();
+let userRegistrationWorkerRunning = false;
+
+function startUserRegistrationWorker() {
+  if (userRegistrationWorkerRunning) return;
+  userRegistrationWorkerRunning = true;
+  setImmediate(async () => {
+    try {
+      while (userRegistrationQueue.size) {
+        const [jobKey, job] = userRegistrationQueue.entries().next().value;
+        userRegistrationQueue.delete(jobKey);
+        if (userRegistrationInFlight.has(jobKey)) continue;
+        userRegistrationInFlight.add(jobKey);
+        try {
+          await AddWhatsAppuser(job.conn, job.message);
+        } catch (error) {
+          console.error(`Falha no cadastro auxiliar (não bloqueou mensagem): ${error?.stack || error}`);
+        } finally {
+          userRegistrationInFlight.delete(jobKey);
+        }
+        if (userRegistrationQueue.size) await sleep(250);
+      }
+    } finally {
+      userRegistrationWorkerRunning = false;
+      if (userRegistrationQueue.size) startUserRegistrationWorker();
+    }
+  });
+}
+
+function scheduleUserRegistration(conn, message) {
+  const remoteJid = message?.key?.remoteJid;
+  if (!remoteJid) return;
+  const senderJid = message?.key?.participant || message?.key?.participantAlt || message?.key?.remoteJidAlt || remoteJid;
+  const jobKey = `${remoteJid}:${senderJid}`;
+  const now = Date.now();
+  const lastScheduledAt = userRegistrationCooldown.get(jobKey) || 0;
+  if (userRegistrationInFlight.has(jobKey) || now - lastScheduledAt < 60 * 60 * 1000) return;
+  userRegistrationCooldown.set(jobKey, now);
+  while (userRegistrationCooldown.size > 5000) {
+    userRegistrationCooldown.delete(userRegistrationCooldown.keys().next().value);
+  }
+  userRegistrationQueue.set(jobKey, { conn, message });
+  while (userRegistrationQueue.size > 500) {
+    const oldestKey = userRegistrationQueue.keys().next().value;
+    userRegistrationQueue.delete(oldestKey);
+    userRegistrationCooldown.delete(oldestKey);
+  }
+  startUserRegistrationWorker();
+}
+
+const MAX_APPEND_AGE_MS = 5 * 60 * 1000;
+
+function getMessageTimestampMs(message) {
+  const rawTimestamp = message?.messageTimestamp;
+  let timestamp;
+  try {
+    timestamp = typeof rawTimestamp?.toNumber === 'function' ? rawTimestamp.toNumber() : Number(rawTimestamp);
+  } catch {
+    return null;
+  }
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
+  return timestamp < 1e12 ? timestamp * 1000 : timestamp;
+}
+
+function isRecentAppendMessage(message, now = Date.now()) {
+  const timestampMs = getMessageTimestampMs(message);
+  return timestampMs !== null && now - timestampMs <= MAX_APPEND_AGE_MS;
+}
 
 async function verificarAgendamentos(conn) {
 try {
@@ -126,78 +287,66 @@ console.error('Erro ao verificar agendamentos:', e);
 }
 }
 
-async function recarregarPlugins() {
-CyanLog('🔄 Recarregando plugins (ESM) - FORÇADO...');
-await gerenciadorComandos.carregarPlugins(true);
-CyanLog('✅ Plugins recarregados com sucesso!');
-
-const comandos = gerenciadorComandos.ObterTodosComandos();
-const nomes = comandos.map(c => c.name).join(', ');
-CyanLog(`📋 Comandos disponíveis: ${nomes || 'nenhum'}`);
+let recargaPluginsPendente = Promise.resolve();
+function recarregarPlugins() {
+  recargaPluginsPendente = recargaPluginsPendente.then(async () => {
+    CyanLog('🔄 Recarregando plugins (ESM)...');
+    await gerenciadorComandos.carregarPlugins(true);
+    CyanLog('✅ Plugins recarregados com sucesso!');
+    const comandos = gerenciadorComandos.ObterTodosComandos();
+    const nomes = comandos.map(c => c.name).join(', ');
+    CyanLog(`📋 Comandos disponíveis: ${nomes || 'nenhum'}`);
+  }).catch((error) => {
+    console.error(`Erro completo ao recarregar plugins:\n${error?.stack || error}`);
+  });
+  return recargaPluginsPendente;
 }
 
-/*MONITORAMENTO DE ARQUIVOS CRÍTICOS (REINICIA O BOT)*/
+/* MONITORAMENTO DINÂMICO DE CONFIGURAÇÃO E ARQUIVOS-BASE */
 const criticalFiles = [
-'./index.js',
-'./database/config.json',
-'./conexao.js',
-'./arquivos/js/exports.js',
-'./comandos.js',
-'./arquivos/js/userManager.js',
-'./arquivos/js/logger.js',
-'./arquivos/js/exif2.js'
-];
+  'index.js', 'database/config.json', 'conexao.js',
+  'arquivos/js/exports.js', 'comandos.js',
+  'arquivos/js/userManager.js', 'arquivos/js/logger.js',
+  'arquivos/js/exif2.js'
+].map((file) => path.join(__dirname, file));
+const watcherUsesPolling = __dirname.startsWith('/storage/') || process.platform === 'android';
+const watcherFsOptions = watcherUsesPolling ? { usePolling: true, interval: 1000, binaryInterval: 2000 } : {};
 
-const criticalWatcher = chokidar.watch(criticalFiles, { 
-persistent: true, 
-ignoreInitial: true,
-awaitWriteFinish: true
+const criticalWatcher = chokidar.watch(criticalFiles, {
+  ...watcherFsOptions,
+  persistent: true,
+  ignoreInitial: true,
+  awaitWriteFinish: { stabilityThreshold: 700, pollInterval: 100 }
 });
-
 criticalWatcher.on('change', (filePath) => {
-const fileName = path.basename(filePath);
-CyanLog(`❄️Arquivo critico alterado: ${fileName}`);
-CyanLog(`🌸 Reiniciando Hiyuki em 2 segundos para aplicar mudancas...`); 
-
-if (columbina) {
-try {
-const donoId = donoJid || (columbina.user?.id?.split(':')[0] + '@s.whatsapp.net');
-columbina.sendMessage(donoId, {text: `🔄 *ARQUIVO CRITICO ALTERADO*
-
-📁 Arquivo: \`${fileName}\`
-⏰ Hiyuki sera reiniciada em 2 segundos.
-
-📌 Use \`sh start.sh\` ou \`sh start.sh cod\` para iniciar novamente.` 
-}).catch(() => {});
-} catch(e) {}
-}
-
-setTimeout(() => {
-CyanLog(`🧊 Encerrando processo para reiniciar...`);
-process.exit(0);
-}, 2000);
+  const fileName = path.basename(filePath);
+  if (path.resolve(filePath) === CONFIG_PATH) {
+    try {
+      const nextConfig = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+      Object.assign(config, nextConfig);
+      API_URL = config.API_URL || '';
+      API_KEY = config.API_KEY || '';
+      donoJid = identArroba(config.NumeroDoDono);
+      CyanLog('⚙️ Configuração atualizada em tempo real (incluindo API_URL/API_KEY e dono).');
+    } catch (error) {
+      console.error(`Erro completo ao recarregar database/config.json:
+${error.stack || error}`);
+    }
+    return;
+  }
+  CyanLog(`📝 Arquivo-base alterado: ${fileName}. O monitoramento continua ativo; plugins e config.json são recarregados sem reinício. Mudanças no código-base entram em vigor após reiniciar o processo.`);
 });
-
-criticalWatcher.on('add', (filePath) => {
-if (criticalFiles.includes(filePath)) {
-CyanLog(`📁 Arquivo crítico adicionado: ${path.basename(filePath)}`);
-setTimeout(() => process.exit(0), 2000);
-}
-});
-
-criticalWatcher.on('unlink', (filePath) => {
-if (criticalFiles.includes(filePath)) {
-CyanLog(`🗑️ Arquivo critico removido: ${path.basename(filePath)}`);
-setTimeout(() => process.exit(0), 2000);
-}
-});
+criticalWatcher.on('error', (error) => console.error(`Erro completo no monitor de arquivos-base:
+${error.stack || error}`));
 
 /*CHOKIDAR PARA PLUGINS - COM RECARREGAMENTO FORÇADO*/
-const watcher = chokidar.watch('./plugins', { 
-persistent: true, 
+const pluginsDir = path.join(__dirname, 'plugins');
+const watcher = chokidar.watch(pluginsDir, {
+...watcherFsOptions,
+persistent: true,
 ignoreInitial: true,
 depth: 99,
-awaitWriteFinish: true
+awaitWriteFinish: { stabilityThreshold: 700, pollInterval: 100 }
 });
 
 watcher.on('add', async (filePath) => {
@@ -220,6 +369,8 @@ CyanLog(`🗑️ Plugin removido: ${path.basename(filePath)}`);
 await recarregarPlugins();
 }
 });
+watcher.on('error', (error) => console.error(`Erro completo no monitor dinâmico de plugins:
+${error?.stack || error}`));
 
 /*LOGS COLORIDOS*/
 const logMessage = (type, data) => {
@@ -329,7 +480,7 @@ await columbina.sendMessage(from, {react: {text: emj, key: info.key}});
 
 const reply = (text, from, info) => {
 if (!columbina || !from) return;
-columbina.sendMessage(from, {text}, {quoted: info});
+return columbina.sendMessage(from, {text}, {quoted: info});
 };
 
 const enviar = reply;
@@ -348,9 +499,8 @@ await columbina.sendMessage(from, {image: {url: Url}, caption: teks.trim(), ment
 const getBotNumber = () => columbina?.user?.id?.split(':')[0] || '';
 
 const isDono = (sender) => {
-const senderNum = sender?.split('@')[0];
-const donoNum = donoJid?.split('@')[0];
-return senderNum === donoNum;
+const senderDigits = digitsFromWhatsAppId(sender);
+return !!senderDigits && (isOriginalDono(sender) || getSubowners().includes(senderDigits));
 };
 
 const isAdm = (sender, groupAdmins) => {
@@ -358,8 +508,33 @@ if (isDono(sender)) return true;
 return groupAdmins?.includes(sender) || false;
 };
 
-process.on('uncaughtException', (err) => RedLog(`Uncaught Exception: ${err.message}`));
-process.on('unhandledRejection', (reason) => RedLog(`Unhandled Rejection: ${reason}`));
+process.on('uncaughtException', (err) => console.error(`\n[uncaughtException] Erro completo:\n${err?.stack || err}\n`));
+process.on('unhandledRejection', (reason) => console.error(`\n[unhandledRejection] Erro completo:\n${reason?.stack || reason}\n`));
+
+function getInteractiveResponseId(message) {
+  const directId =
+    message?.buttonsResponseMessage?.selectedButtonId ||
+    message?.listResponseMessage?.singleSelectReply?.selectedRowId ||
+    message?.templateButtonReplyMessage?.selectedId;
+  if (typeof directId === 'string' && directId.trim()) return directId.trim();
+
+  const rawParams = message?.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+  if (!rawParams) return '';
+
+  let params = rawParams;
+  try {
+    if (typeof params === 'string') params = JSON.parse(params);
+    if (typeof params === 'string') params = JSON.parse(params);
+  } catch {
+    return '';
+  }
+
+  const responseId =
+    params?.selected_row_id || params?.selectedRowId || params?.row_id || params?.rowId ||
+    params?.button_id || params?.buttonId || params?.selected_id || params?.selectedId ||
+    params?.id || params?.response;
+  return typeof responseId === 'string' ? responseId.trim() : '';
+}
 
 async function processMessage(upsert, conn) {
 columbina = conn;
@@ -372,9 +547,13 @@ const info = messages[0];
 if (!info.message || info.key?.fromMe) return;
 
 const pushname = info.pushName || 'Usuário';
+rememberParticipantPushName(info, pushname);
 const from = info.key.remoteJid;
 const isGroup = from?.endsWith('@g.us') || false;
 const type = Object.keys(info.message)[0];
+
+// Eventos automáticos da pasta /eventos (anti-payment etc.). Se algum tratar a mensagem, para aqui.
+if (await runEventos('message', { columbina, info, from, isGroup, isDono, config, getGroupMetadata: (jid) => getCachedGroupMetadata(columbina, jid) })) return;
 
 const botNumber = getBotNumber();
 
@@ -392,10 +571,11 @@ const isQuotedAudio = !!quotedMsg?.audioMessage;
 const isQuotedDocument = !!quotedMsg?.documentMessage;
 
 let body = "";
+const interactiveResponseId = getInteractiveResponseId(info.message);
 
 try {
 body =
-info.message?.conversation || info.message?.extendedTextMessage?.text || info.message?.imageMessage?.caption || info.message?.videoMessage?.caption || info.message?.documentWithCaptionMessage?.message?.documentMessage?.caption || info.message?.viewOnceMessageV2?.message?.imageMessage?.caption || info.message?.viewOnceMessageV2?.message?.videoMessage?.caption || info.message?.viewOnceMessage?.message?.imageMessage?.caption || info.message?.viewOnceMessage?.message?.videoMessage?.caption || info.message?.buttonsResponseMessage?.selectedButtonId || info.message?.listResponseMessage?.singleSelectReply?.selectedRowId || info.message?.templateButtonReplyMessage?.selectedId || info.message?.editedMessage?.message?.protocolMessage?.editedMessage?.extendedTextMessage?.text || info.message?.editedMessage?.message?.protocolMessage?.editedMessage?.imageMessage?.caption || JSON.parse(info.message?.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson || '{}')?.id || JSON.parse(info.message?.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson || '{}')?.selectedId || info?.text ||
+info.message?.conversation || info.message?.extendedTextMessage?.text || info.message?.imageMessage?.caption || info.message?.videoMessage?.caption || info.message?.documentWithCaptionMessage?.message?.documentMessage?.caption || info.message?.viewOnceMessageV2?.message?.imageMessage?.caption || info.message?.viewOnceMessageV2?.message?.videoMessage?.caption || info.message?.viewOnceMessage?.message?.imageMessage?.caption || info.message?.viewOnceMessage?.message?.videoMessage?.caption || interactiveResponseId || info.message?.editedMessage?.message?.protocolMessage?.editedMessage?.extendedTextMessage?.text || info.message?.editedMessage?.message?.protocolMessage?.editedMessage?.imageMessage?.caption || info?.text ||
 "";
 } catch {
 body = "";
@@ -407,10 +587,15 @@ const budy = bodyOriginal
 .normalize('NFD')
 .replace(/[\u0300-\u036f]/g,'');
 
-const sender = info?.key?.participantAlt || info?.key?.remoteJidAlt || conn?.user?.id || info?.key?.participant || info?.key?.remoteJid;
+const sender = info?.key?.participantAlt || info?.key?.participant || info?.key?.remoteJidAlt || info?.key?.remoteJid || from;
+const isCommand = typeof prefix === 'string' && prefix.length > 0 && bodyOriginal.startsWith(prefix);
+const isOwnerEval = isDono(sender) && (
+  (budy.startsWith('>') && !budy.startsWith('>>')) || budy.startsWith('(>')
+);
+scheduleUserRegistration(conn, info);
 
 let groupMetadata = null;
-let groupName = '';
+let groupName = isGroup ? from : '';
 let groupDesc = '';
 let groupMembers = [];
 let groupAdmins = [];
@@ -419,13 +604,14 @@ let isBotGroupAdmins = false;
 let isGroupAdmins = false;
 
 try {
-if (isGroup) {
-groupMetadata = await columbina.groupMetadata(from);
-groupName = groupMetadata.subject;
-groupDesc = groupMetadata.desc || '';
-groupMembers = groupMetadata.participants;
-groupAdmins = getGroupAdmins(groupMembers);
-somembros = getMembros(groupMembers);
+if (isGroup && (isCommand || isOwnerEval)) {
+  groupMetadata = await getCachedGroupMetadata(columbina, from);
+  if (groupMetadata) {
+    groupName = groupMetadata.subject;
+    groupDesc = groupMetadata.desc || '';
+    groupMembers = groupMetadata.participants || [];
+    groupAdmins = getGroupAdmins(groupMembers);
+    somembros = getMembros(groupMembers);
 
 const botNumberPure = botNumber.split('@')[0].replace(/[^0-9]/g, '');
 isBotGroupAdmins = groupAdmins.some(admin => {
@@ -443,11 +629,10 @@ if (isDono(sender)) {
 isGroupAdmins = true;
 }
 }
-} catch (e) {
-console.log('Erro ao pegar metadata do grupo:', e);
 }
-
-await AddWhatsAppuser(columbina, info);
+} catch (e) {
+console.log('Erro ao preparar metadados do grupo:', e?.message || e);
+}
 
 /*SISTEMA DE EVAL*/
 
@@ -506,8 +691,6 @@ await reagir('❌', from, info);
 return;
 }
 /*FIM DO SISTEMA DE EVAL*/
-
-const isCommand = bodyOriginal.startsWith(prefix);
 
 if (!isCommand) {
 if (isGroup) {
@@ -607,8 +790,12 @@ const isAdminCmd = targetPlugin.category === 'admin';
 const isResenhaCmd = targetPlugin.category === 'resenha';
 const isPremiumCmd = targetPlugin.category === 'premium';
 
+if (targetPlugin.originalOwnerOnly && !isOriginalDono(sender)) {
+return reply('🌸 Apenas o dono original configurado em config.json pode usar este comando.', from, info);
+}
+
 if (isOwnerCmd && !isDono(sender)) {
-return reply('🌸 Este comando é apenas para o dono do bot!', from, info);
+return reply('🌸 Este comando é apenas para o dono ou um subdono autorizado!', from, info);
 }
 
 if (isAdminCmd && !isGroup) {
@@ -623,7 +810,7 @@ if (isResenhaCmd && !gerenciadorComandos.ResenhaAtiva.get(from)) {
 return reply('🎐 O modo resenha não está ativo neste grupo!', from, info);
 }
 
-if (isPremiumCmd && !gerenciadorComandos.isPremium(sender, donoJid)) {
+if (isPremiumCmd && !isDono(sender) && !gerenciadorComandos.isPremium(sender, donoJid)) {
 return reply('🎐🧧 Este comando é apenas para usuarios premium!', from, info);
 }
 
@@ -639,39 +826,134 @@ enviar: (text) => reply(text, from, info),
 reagir: (emj) => reagir(emj, from, info),
 mencionarIMG: (teks, Url) => mencionarIMG(teks, Url, info, from, columbina),
 AudioMisheru: (source) => AudioMisheru(source, info, from),
-isGroup, isDono: () => isDono(sender), 
+isGroup, isDono: isDono(sender), isOriginalDono: isOriginalDono(sender),
 isAdm: isGroupAdmins, 
 isBotAdm: isBotGroupAdmins,
 sender, pushname, groupName, groupDesc, groupMembers, groupAdmins,
 botNumber, donoJid, getFileBuffer, sleep, fetchJson, getRandom,
 getMemberName, getPhoneNumberFromId, convertWhatsAppUser, getname,
 isQuotedSticker, isQuotedImage, isQuotedVideo, isQuotedAudio, isQuotedDocument,
-commandManager: gerenciadorComandos, config, inputToJid
+commandManager: gerenciadorComandos, config, API_URL: config.API_URL || '', API_KEY: config.API_KEY || '', inputToJid
 });
 } catch (err) {
-RedLog(`Erro no comando ${command}: ${err.message}`);
+console.error(`\nErro completo no comando ${command}:\n${err?.stack || err}\n`);
 reply(`🧊 Erro ao executar comando: ${err.message}`, from, info);
 }
 }
 
-async function main() {
-columbina = await startConnection(gerenciadorComandos, config);
+let agendamentoTimer = null;
+function bindSocket(conn) {
+  columbina = conn;
+  let firstUpsertLogged = false;
+  let appendSummaryLogged = false;
+  let ownMessageNoticeLogged = false;
+  const ignoredUpsertTypesLogged = new Set();
+  conn.ev.on('messages.upsert', async (upsert) => {
+    const eventType = upsert?.type || 'desconhecido';
+    const messages = Array.isArray(upsert?.messages) ? upsert.messages : [];
+    if (!firstUpsertLogged) {
+      firstUpsertLogged = true;
+      CyanLog(`Primeiro messages.upsert do Baileys: type=${eventType}, ${messages.length} mensagem(ns).`);
+    }
+    if (!ownMessageNoticeLogged && messages.some((message) => message?.key?.fromMe)) {
+      ownMessageNoticeLogged = true;
+      CyanLog('Este lote contém mensagem(ns) enviada(s) pela própria conta conectada; o parser as ignora para evitar loops. Teste de outro número.');
+    }
 
-if (!columbina) {
-RedLog('Vish pae, falha ao conectar');
-setTimeout(main, 5000);
-return;
+    // Baileys 7 agrega mensagens durante ev.buffer()/flush() e expõe um único
+    // type para o lote (o type do primeiro item). O lote pode conter notify atual
+    // junto com append offline; não descarte todo o lote por causa de um item antigo.
+    if (eventType !== 'notify' && eventType !== 'append') {
+      if (!ignoredUpsertTypesLogged.has(eventType)) {
+        ignoredUpsertTypesLogged.add(eventType);
+        console.warn(`messages.upsert ignorado: type=${eventType}, ${messages.length} mensagem(ns).`);
+      }
+      return;
+    }
+
+    const processableMessages = eventType === 'append'
+      ? messages.filter(isRecentAppendMessage)
+      : messages;
+    if (eventType === 'append' && processableMessages.length < messages.length && !appendSummaryLogged) {
+      appendSummaryLogged = true;
+      console.warn(`Lote append do Baileys: ${processableMessages.length} mensagem(ns) recentes serão processadas; ${messages.length - processableMessages.length} antiga(s) ou sem timestamp serão ignoradas.`);
+    }
+
+    for (const message of processableMessages) {
+      try {
+        await processMessage({ ...upsert, messages: [message] }, conn);
+      } catch (error) {
+        console.error(`Erro ao processar mensagem ${message?.key?.id || '(sem id)'} (${eventType}): ${error?.stack || error}`);
+      }
+    }
+  });
+  conn.ev.on('connection.update', ({ connection }) => {
+  if (connection !== 'open') return;
+    CyanLog(`Mensagens: use o prefixo ${config.prefix || '.'} antes dos comandos (ex.: ${config.prefix || '.'}menu). Mensagens enviadas pela própria conta conectada são ignoradas.`);
+    verificarAgendamentos(conn).catch((error) => console.error(`Erro completo nos agendamentos:\n${error?.stack || error}`));
+    if (!agendamentoTimer) {
+      agendamentoTimer = setInterval(() => {
+        if (columbina) verificarAgendamentos(columbina).catch((error) => console.error(`Erro completo nos agendamentos:\n${error?.stack || error}`));
+      }, 60000);
+    }
+  });
 }
 
-await verificarAgendamentos(columbina);
-
-setInterval(() => verificarAgendamentos(columbina), 60000);
-
-columbina.ev.on('messages.upsert', async (upsert) => {
-if (upsert.type === 'notify' || upsert.type === 'append') {
-await processMessage(upsert, columbina);
+function limparArquivosTemporarios() {
+  const now = Date.now();
+  const olderThanMs = 24 * 60 * 60 * 1000;
+  const tempDir = path.resolve('./temp');
+  let removed = 0;
+  if (fs.existsSync(tempDir)) {
+    for (const entry of fs.readdirSync(tempDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const filePath = path.join(tempDir, entry.name);
+      try {
+        const stat = fs.statSync(filePath);
+        const generatedTempFile = /^(?:\d+_\d+\.[a-z0-9]+|src_\d+\.mp3|voice_\d+\.ogg)$/i.test(entry.name);
+        if (generatedTempFile && now - stat.mtimeMs > olderThanMs) {
+          fs.unlinkSync(filePath);
+          removed += 1;
+        }
+      } catch (error) {
+        console.error(`Falha ao limpar temporário ${filePath}: ${error.stack || error}`);
+      }
+    }
+  }
+  // Nunca remove creds, chaves, pre-keys, sessions ou qualquer arquivo de autenticação.
+  const authDir = path.join(__dirname, 'database', 'Hiyuki-QR');
+  if (fs.existsSync(authDir)) {
+    for (const entry of fs.readdirSync(authDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(tmp|temp|bak)$/i.test(entry.name)) continue;
+      const filePath = path.join(authDir, entry.name);
+      try {
+        if (now - fs.statSync(filePath).mtimeMs > olderThanMs) {
+          fs.unlinkSync(filePath);
+          removed += 1;
+        }
+      } catch (error) {
+        console.error(`Falha ao limpar arquivo temporário de sessão ${filePath}: ${error.stack || error}`);
+      }
+    }
+  }
+  CyanLog(`🧹 Limpeza segura da meia-noite concluída: ${removed} arquivo(s) temporário(s) antigo(s) removido(s); credenciais e chaves de sessão preservadas.`);
 }
-});
+
+function agendarLimpezaDaMeiaNoite() {
+  const now = new Date();
+  const nextMidnight = new Date(now);
+  nextMidnight.setHours(24, 0, 0, 0);
+  const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
+  setTimeout(() => {
+    limparArquivosTemporarios();
+    agendarLimpezaDaMeiaNoite();
+  }, delay).unref?.();
 }
 
-main();
+const startupChoice = await showStartupMenu();
+if (!startupChoice) {
+  await Promise.allSettled([criticalWatcher.close(), watcher.close()]);
+  process.exit(0);
+}
+agendarLimpezaDaMeiaNoite();
+startConnection(gerenciadorComandos, config, startupChoice, bindSocket);

@@ -35,7 +35,7 @@ description: 'Adiciona um grupo ou número na lista de transmissão',
 category: 'dono',
 aliases: ['addtransmissao', 'addtransm'],
 async execute({ columbina, from, args, reply, isDono, sender, q }) {
-if (!isDono()) return reply('❌ Apenas o dono pode usar este comando!');
+if (!isDono) return reply('❌ Apenas o dono pode usar este comando!');
 
 const target = q.trim();
 

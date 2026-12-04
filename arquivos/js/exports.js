@@ -58,7 +58,7 @@ const getMembros = (participants) => {
 const getPhoneNumberFromId = (lidId, members) => {
     if (!lidId || !members || !Array.isArray(members)) return lidId;
     if (lidId === null || lidId === undefined) return null;  
-    if (lidId.includes('@s.whatsapp.net') && lidId.length < 35 && lidId.match(/^55\d{10,13}@/)) {
+    if (lidId.includes('@s.whatsapp.net') && lidId.length < 35 && /^\+?[1-9]\d{6,14}@/.test(lidId)) {
         return lidId;
     }
     const member = members.find(m => {
@@ -121,14 +121,15 @@ const getRandom = (ext) => {
 
 const addNumberMais = (numero) => {
     if (!numero) return '0';
-    const num = numero.split('@')[0];
-    if (num.startsWith('55')) return `+${num}`;
-    return num;
+    const num = String(numero).split('@')[0].split(':')[0].replace(/\D/g, '');
+    return /^[1-9]\d{6,14}$/.test(num) ? `+${num}` : num;
 };
 
 const identArroba = (numero) => {
     if (!numero) return '';
-    if (numero.includes('@')) return numero;
+    if (String(numero).includes('@')) return String(numero);
+    const digits = String(numero).replace(/\D/g, '');
+    if (/^[1-9]\d{6,14}$/.test(digits)) return `${digits}@s.whatsapp.net`;
     return `${numero}@s.whatsapp.net`;
 };
 
@@ -140,7 +141,7 @@ const isJsonIncludes = (arr, item) => {
 const inputToJid = (input) => {
     if (!input) return null;
     let clean = input.toString().replace(/[^0-9]/g, '');
-    if (clean.length >= 10 && clean.length <= 13) {
+    if (/^[1-9]\d{6,14}$/.test(clean)) {
         return `${clean}@s.whatsapp.net`;
     }
     return null;

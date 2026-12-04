@@ -1,6 +1,17 @@
 {
   "prefix": "¥",
-  "NomeDoBot": "HIYUKI SUPREME V1",
+  
+  "NomeDoBot": "HIYUKI SUPREME V2",
+  
   "NomeDoDono": "MisheruModz</>",
-  "NumeroDoDono": "5512988047370"
+  
+  "NumeroDoDono": "5512988047370",//ponha seu número pelo amor de Deus
+  
+  "API_URL": "",
+  
+  "API_KEY": "",
+  
+  "VideoMenuUrl": "https://raw.githubusercontent.com/MisheruModz/MisheruModz_Upload/main/uploads/1794304467342_595041ed.mp4",
+  
+  "VideoMenuAtivo": true
 }

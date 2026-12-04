@@ -78,7 +78,7 @@ description: 'Agenda uma transmissão com data/hora ou "sempre"',
 category: 'dono',
 aliases: ['transmitir', 'tm'],
 async execute({ columbina, from, args, reply, isDono, sender, q }) {
-if (!isDono()) return reply('❌ Apenas o dono pode usar este comando!');
+if (!isDono) return reply('❌ Apenas o dono pode usar este comando!');
 
 const input = q.trim();
 

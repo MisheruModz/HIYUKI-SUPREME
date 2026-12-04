@@ -6,7 +6,7 @@ description: 'Lista todos os grupos onde a bot está presente com nome e ID',
 category: 'dono',
 aliases: ['grupos', 'listgroups'],
 async execute({ columbina, from, reply, isDono, sender }) {
-if (!isDono()) return reply('❌ Apenas o dono pode usar este comando!');
+if (!isDono) return reply('❌ Apenas o dono pode usar este comando!');
 
 try {
 const groups = await columbina.groupFetchAllParticipating();

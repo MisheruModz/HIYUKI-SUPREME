@@ -12,7 +12,7 @@ export default {
     category: 'cmds-aleatorios',
     aliases: ['comandos', 'help'],
     
-    async execute({ columbina, from, info, prefix, reply, reagir, AudioMisheru, pushname, sender, isGroup }) {
+    async execute({ columbina, from, info, prefix, reply, reagir, AudioMisheru, pushname, sender, isGroup, config }) {
         console.log('📍 [MENU] Iniciando execução do menu...');
         
         try {
@@ -86,21 +86,21 @@ export default {
             }
             
             const menuTxt = `
-╭🌸─━⛩─━❄━─⛩━─🌸╮
+╭⛩━─━メ─━❄━─メ━─━⛩╮
 
-    『 𝗛𝗜𝗬𝗨𝗞𝗜 𝗦𝗨𝗣𝗥𝗘𝗠𝗘 𝐕𝟏 』
+    『 𝗛𝗜𝗬𝗨𝗞𝗜 𝗦𝗨𝗣𝗥𝗘𝗠𝗘 𝐕2 』
 
-╰🌸─━⛩─━❄━─⛩━─🌸╯
-        ❱❱ Hɪʏᴜᴋɪ Sᴜᴘʀᴇᴍᴇ V1 ❰❰
-╭🌸━─━─━─🌸─━─━─━─🌸╮
+╰⛩━─━メ─━❄━─メ━─━⛩╯
+        ❱❱ Hɪʏᴜᴋɪ Sᴜᴘʀᴇᴍᴇ V2 ❰❰
+╭🌸━─━─━─🌸─━─━─━🌸╮
 │❄╭─⛩༺ヒユキ༻⛩─╮
-│❄│ 𝐁𝐨𝐭: Hiyuki Supreme V1
+│❄│ 𝐁𝐨𝐭: ${config?.NomeDoBot || 'Hiyuki Supreme V2'}
 │❄│ 𝐔𝐬𝐞𝐫: ${pushname}
 │❄│ 𝐍𝐮𝐦𝐞𝐫𝐨: ${sender.split("@")[0]}
 │❄│ 𝐆𝐫𝐮𝐩𝐨: ${isGroup ? 'Sim✅️' : 'Não❌️'}
 │❄│ 𝐒𝐭𝐚𝐭𝐮𝐬: Online 🟢
 │❄╰─⛩༺ヒユキ༻⛩─╯
-╰🌸━─━─━─🌸─━─━─━─🌸╯`;
+╰🌸━─━─━─🌸─━─━─━🌸╯`;
 
             console.log('📝 [MENU] Texto do menu gerado');
 
@@ -119,7 +119,7 @@ export default {
                         title: "Escolha uma opção",
                         rows: [
                             { header: "𝗠𝗘𝗡𝗨 𝗔𝗗𝗠", title: "🛡️ Admin", description: "Comandos apenas para administradores", id: `${prefix}menuadm` },
-                            { header: "𝗠𝗘𝗡𝗨 𝗖𝗢𝗠𝗔𝗡𝗗𝗢𝗦", title: "🗒 Comandos", description: "Comandos aleatorios", id: `${prefix}menucmds` },
+                            { header: "𝗠𝗘𝗡𝗨 𝗖𝗢𝗠𝗔𝗡𝗗𝗢𝗦", title: "🗒 Comandos", description: "Comandos aleatorios", id: `${prefix}menucmd` },
                             { header: "𝗠𝗘𝗡𝗨 𝗗𝗢𝗡𝗢", title: "👑 Dono", description: "Comandos do dono da bot", id: `${prefix}menudono` },
                             { header: "𝗠𝗘𝗡𝗨 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗦", title: "⬇️ Downloads", description: "Comandos de downloads", id: `${prefix}menudownloads` },
                             { header: "𝗠𝗘𝗡𝗨 𝗘𝗙𝗘𝗜𝗧𝗢𝗦", title: "🎨 Efeitos", description: "Feitos de img e audio", id: `${prefix}menuefeitos` },
@@ -148,7 +148,7 @@ export default {
                         cards: [{
                             header: mediaMenu || { hasMediaAttachment: false },
                             body: { text: menuTxt },
-                            footer: { text: "© Hiyuki Supreme V1" },
+                            footer: { text: "© Hiyuki Supreme V2" },
                             nativeFlowMessage: { buttons: botoes }
                         }]
                     }

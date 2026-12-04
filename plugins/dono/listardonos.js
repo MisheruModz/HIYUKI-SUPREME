@@ -1,0 +1,177 @@
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PROJECT_DIR = path.resolve(__dirname, '../..');
+const SUBOWNERS_FILE = path.join(PROJECT_DIR, 'database', 'subdonos.json');
+
+export function normalizeNumber(value) {
+  const raw = String(value || '').trim();
+
+  if (/@lid\b/i.test(raw)) return null;
+
+  const digits = raw.replace(/\D/g, '');
+
+  return /^[1-9]\d{6,14}$/.test(digits) ? digits : null;
+}
+
+export function readSubowners() {
+  if (!fs.existsSync(SUBOWNERS_FILE)) return [];
+
+  const parsed = JSON.parse(
+    fs.readFileSync(SUBOWNERS_FILE, 'utf8')
+  );
+
+  return Array.isArray(parsed)
+    ? [...new Set(parsed.map(normalizeNumber).filter(Boolean))]
+    : [];
+}
+
+export function saveSubowners(numbers) {
+  fs.mkdirSync(path.dirname(SUBOWNERS_FILE), {
+    recursive: true
+  });
+
+  const temporary = `${SUBOWNERS_FILE}.tmp`;
+
+  fs.writeFileSync(
+    temporary,
+    `${JSON.stringify(numbers, null, 2)}\n`,
+    { mode: 0o600 }
+  );
+
+  fs.renameSync(temporary, SUBOWNERS_FILE);
+}
+
+function getMessageContexts(info) {
+  const message = info?.message || {};
+
+  return [
+    message.extendedTextMessage?.contextInfo,
+    message.imageMessage?.contextInfo,
+    message.videoMessage?.contextInfo,
+    message.documentMessage?.contextInfo,
+    message.documentWithCaptionMessage?.message?.documentMessage?.contextInfo,
+    message.viewOnceMessage?.message?.extendedTextMessage?.contextInfo,
+    message.viewOnceMessage?.message?.imageMessage?.contextInfo,
+    message.viewOnceMessageV2?.message?.extendedTextMessage?.contextInfo,
+    message.viewOnceMessageV2?.message?.imageMessage?.contextInfo
+  ].filter(Boolean);
+}
+
+export function getMentionedIds(info) {
+  const mentions = getMessageContexts(info).flatMap(context => {
+    const ids = context.mentionedJid || context.mentionedJids || [];
+
+    return Array.isArray(ids) ? ids : [ids];
+  });
+
+  return [...new Set(
+    mentions.filter(id => typeof id === 'string' && id.trim())
+  )];
+}
+
+export function resolveMentionedPhone(info, groupMembers) {
+  const mentions = getMentionedIds(info);
+  const members = Array.isArray(groupMembers) ? groupMembers : [];
+
+  for (const mention of mentions) {
+    const member = members.find(candidate => [
+      candidate?.id,
+      candidate?.phoneNumber,
+      candidate?.jid,
+      candidate?.participantAlt
+    ].some(id => typeof id === 'string' && id === mention));
+
+    if (member) {
+      const phone = [
+        member.phoneNumber,
+        member.jid,
+        member.participantAlt,
+        member.id
+      ].map(normalizeNumber).find(Boolean);
+
+      if (phone) {
+        return {
+          phone,
+          hadMention: true,
+          unresolvedLid: false
+        };
+      }
+    }
+
+    const directPhone = normalizeNumber(mention);
+
+    if (directPhone && mention.endsWith('@s.whatsapp.net')) {
+      return {
+        phone: directPhone,
+        hadMention: true,
+        unresolvedLid: false
+      };
+    }
+
+    if (mention.endsWith('@lid')) {
+      return {
+        phone: null,
+        hadMention: true,
+        unresolvedLid: true
+      };
+    }
+  }
+
+  return {
+    phone: null,
+    hadMention: mentions.length > 0,
+    unresolvedLid: false
+  };
+}
+
+
+export default {
+  name: 'listarsubdonos',
+  aliases: ['subdonos', 'subowners'],
+  description: 'Lista o dono original e todos os subdonos.',
+  category: 'dono',
+  originalOwnerOnly: true,
+
+  async execute({ reply, config }) {
+    const originalOwner = normalizeNumber(config?.NumeroDoDono);
+
+    const subowners = readSubowners().filter(
+      number => number !== originalOwner
+    );
+
+    if (!originalOwner) {
+      return reply(
+        '❌ Não foi possível identificar o dono original no config.json.'
+      );
+    }
+
+    const lines = [
+      '👑 LISTA DE DONOS',
+      '',
+      `1. Dono original: +${originalOwner}`,
+      '',
+      '📋 SUBDONOS:'
+    ];
+
+    if (subowners.length) {
+      subowners.forEach((number, index) => {
+        lines.push(`${index + 1}. +${number}`);
+      });
+    } else {
+      lines.push('Nenhum subdono cadastrado.');
+    }
+
+    lines.push(
+      '',
+      `📊 Total de subdonos: ${subowners.length}`
+    );
+
+    return reply(lines.join('\n'));
+  }
+};

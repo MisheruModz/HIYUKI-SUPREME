@@ -11,8 +11,18 @@ const __dirname = path.dirname(__filename);
 class MenuSystem {
     constructor(commandManager) {
         this.commandManager = commandManager;
+        this.configFile = path.resolve(__dirname, '../../database/config.json');
         this.hiddenCommandsFile = './arquivos/json/commandos_ocultos.json';
         this.carregarComandosOcultos();
+    }
+
+    getNomeDoBot() {
+        try {
+            const config = JSON.parse(fs.readFileSync(this.configFile, 'utf8'));
+            return config.NomeDoBot || 'BOT';
+        } catch (e) {
+            return 'BOT';
+        }
     }
 
     carregarComandosOcultos() {
@@ -68,65 +78,68 @@ class MenuSystem {
         });
     }
 
-    gerarMenuCustom(commands, prefix, titulo, icone) {
+    gerarMenuCustom(commands, prefix, titulo) {
         if (!commands || commands.length === 0) {
-            return `╭${icone}─━⛩─━❄━─⛩━─${icone}╮
+            return
+`╭꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╮
 
-    『 𝗛𝗜𝗬𝗨𝗞𝗜 𝗦𝗨𝗣𝗥𝗘𝗠𝗘 𝐕𝟏 』
+    『 ${this.getNomeDoBot()} 』
 
-╰${icone}─━⛩─━❄━─⛩━─${icone}╯
-        ❱❱ ${titulo} ❰❰
-╭${icone}━─━─━─${icone}─━─━─━─${icone}╮
-│❄╭─⛩༺ヒユキ༻⛩─╮
+╰꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╯
+⊹˚‿₊୨ ${titulo} ୧₊‿˚⊹
+╭❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╮
+│❄╭✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╮
 │❄│ ❌ NENHUM COMANDO
-│❄╰─⛩༺ヒユキ༻⛩─╯
-╰${icone}━─━─━─${icone}─━─━─━─${icone}╯`;
-        }
+│❄╰✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╯
+╰❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╯`;
+}
 
-        let output = `╭${icone}─━⛩─━❄━─⛩━─${icone}╮
+        let output = 
+`╭꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╮
 
-    『 𝗛𝗜𝗬𝗨𝗞𝗜 𝗦𝗨𝗣𝗥𝗘𝗠𝗘 𝐕𝟏 』
+    『 ${this.getNomeDoBot()} 』
 
-╰${icone}─━⛩─━❄━─⛩━─${icone}╯
-        ❱❱ ${titulo} ❰❰
-╭${icone}━─━─━─${icone}─━─━─━─${icone}╮
-│❄╭─⛩༺ヒユキ༻⛩─╮`;
+╰꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╯
+⊹˚‿₊୨ ${titulo} ୧₊‿˚⊹
+╭❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╮
+│❄╭✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╮`;
 
-        for (let i = 0; i < commands.length; i++) {
-            const cmd = commands[i];
-            const nomeComando = cmd.name || cmd.originalName;
-            output += `\n│❄│${prefix}${nomeComando}`;
-        }
-
-        output += `\n│❄╰─⛩༺ヒユキ༻⛩─╯
-╰${icone}━─━─━─${icone}─━─━─━─${icone}╯`;
+for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i];
+    const nomeComando = cmd.name || cmd.originalName;
+   output += `\n│❄│${prefix}${nomeComando}`;
+}
+   output += `\n│❄╰✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╯
+╰❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╯`;
 
         return output;
     }
 
-    gerarMenuDesigner(commands, prefix, titulo, iconeEsq = '🌸', iconeDir = '🌸') {
+    gerarMenuDesigner(commands, prefix, titulo) {
         if (!commands || commands.length === 0) {
-            return `╭${iconeEsq}─━⛩─━❄━─⛩━─${iconeDir}╮
+            return 
+`╭꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╮
 
-    『 𝗛𝗜𝗬𝗨𝗞𝗜 𝗦𝗨𝗣𝗥𝗘𝗠𝗘 𝐕𝟏 』
+    『 ${this.getNomeDoBot()} 』
 
-╰${iconeEsq}─━⛩─━❄━─⛩━─${iconeDir}╯
-        ❱❱ ${titulo} ❰❰
-╭${iconeEsq}━─━─━─${iconeEsq}─━─━─━─${iconeDir}╮
-│❄╭─⛩༺ヒユキ༻⛩─╮
+╰꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╯
+⊹˚‿₊୨ ${titulo} ୧₊‿˚⊹
+╭❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╮
+│❄╭✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╮
 │❄│ ❌ NENHUM COMANDO
-│❄╰─⛩༺ヒユキ༻⛩─╯
-╰${iconeEsq}━─━─━─${iconeEsq}─━─━─━─${iconeDir}╯`;
+│❄╰✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╯
+╰❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╯`;
         }
 
-        let output = `╭${iconeEsq}─━⛩─━❄━─⛩━─${iconeDir}╮
+        let output = 
+`╭꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╮
 
-    『 𝗛𝗜𝗬𝗨𝗞𝗜 𝗦𝗨𝗣𝗥𝗘𝗠𝗘 𝐕𝟏 』
+    『 ${this.getNomeDoBot()} 』
 
-╰${iconeEsq}─━⛩─━❄━─⛩━─${iconeDir}╯
-        ❱❱ ${titulo} ❰❰
-╭${iconeEsq}━─━─━─${iconeEsq}─━─━─━─${iconeDir}╮
-│❄╭─⛩༺ヒユキ༻⛩─╮`;
+╰꙳•̩̩͙❆*̩̩͙‧͙ ‧͙*̩̩͙⛩️ ͙͛𔓘˚₊⋆❀⋆₊˚𔓘 ͙͛⛩️*̩̩͙‧͙ ‧͙*̩̩͙❆•̩̩͙꙳╯
+⊹˚‿₊୨ ${titulo} ୧₊‿˚⊹
+╭❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╮
+│❄╭✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╮`;
 
         for (let i = 0; i < commands.length; i++) {
             const cmd = commands[i];
@@ -134,8 +147,8 @@ class MenuSystem {
             output += `\n│❄│${prefix}${nomeComando}`;
         }
 
-        output += `\n│❄╰─⛩༺ヒユキ༻⛩─╯
-╰${iconeEsq}━─━─━─${iconeEsq}─━─━─━─${iconeDir}╯`;
+        output += `\n│❄╰✦•┈⾕⋅⋯୨ৎ⋯⋅⾕┈•✦╯
+╰❅·─·๑·─⁺‧₊˚ ཐི⋆♱⋆ཋྀ ˚₊‧⁺─·๑·─·❅╯`;
 
         return output;
     }
